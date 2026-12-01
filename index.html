@@ -258,10 +258,11 @@ const $=s=>document.querySelector(s),E=s=>String(s??"").replace(/[&<>"]/g,c=>({"
 const CHIP={closed:["closed","closed"],clearedWork:["slot cleared","slots cleared"],sent:["email","emails"],assigned:["new from the engine","new from the engine"],outbound:["outbound call","outbound calls"],inbound:["inbound call","inbound calls"]};
 const ACTIONS=[["closed","Case closed",3],["clearedWork","Slot cleared",2],["sent","Email sent",1],["assigned","New from the engine",1],["outbound","Outbound call",1],["inbound","Inbound call taken",0]];
 let CH=null,W=Object.fromEntries(ACTIONS.map(([k,,v])=>[k,v]));
-const UI={mode:"day",day:"",week:""};
-try{Object.assign(UI,JSON.parse(localStorage.getItem("ph-ui1")||"{}"));UI.day="";UI.week=""}catch(e){}
-const save=()=>{try{localStorage.setItem("ph-ui1",JSON.stringify({mode:UI.mode}))}catch(e){}};
-const hr=h=>`${h%12||12} ${h<12?"AM":"PM"}`;
+const UI={mode:"day",day:"",week:"",month:""};
+try{Object.assign(UI,JSON.parse(localStorage.getItem("ph-ui1")||"{}"));UI.day="";UI.week="";UI.month=""}catch(e){}
+const save=()=>{try{localStorage.setItem("ph-ui1",JSON.stringify({mode:UI.mode==="month"?"week":UI.mode}))}catch(e){}};
+const hr=h=>h==null?"":`${h%12||12} ${h<12?"AM":"PM"}`;
+const mlabel=m=>new Date(m+"-15T12:00:00Z").toLocaleDateString("en-US",{month:"long",year:"numeric",timeZone:"UTC"});
 const dlabel=d=>new Date(d+"T12:00:00Z").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric",timeZone:"UTC"});
 const dlong=d=>new Date(d+"T12:00:00Z").toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric",timeZone:"UTC"});
 const monday=d=>{const x=new Date(d+"T12:00:00Z");x.setUTCDate(x.getUTCDate()-((x.getUTCDay()+6)%7));return x.toISOString().slice(0,10)};
@@ -282,23 +283,27 @@ function render(){
   if(!UI.day)UI.day=days[days.length-1];
   const weeks=[...new Set(days.map(monday))];
   if(!UI.week)UI.week=weeks[weeks.length-1];
+  const months=[...new Set(days.map(d=>d.slice(0,7)))].filter(m=>m<String(CH.partial||days[days.length-1]).slice(0,7));
+  if(UI.mode==="month"&&!months.length)UI.mode="week";
+  if(!UI.month||!months.includes(UI.month))UI.month=months[months.length-1]||"";
   $("#asof").textContent=`Updated ${CH.updated}`;
   $("#sub").innerHTML=UI.mode==="day"
     ?`${E(dlong(UI.day))}${UI.day===CH.partial?" · <b>live</b>":""}`
-    :`Week of ${E(dlabel(UI.week))}`;
-  $("#mode").innerHTML=[["day","Day"],["week","Week"]].map(([k,l])=>`<button data-mode="${k}" aria-pressed="${UI.mode===k}">${l}</button>`).join("");
+    :UI.mode==="week"?`Week of ${E(dlabel(UI.week))}`:`${E(mlabel(UI.month))} · final`;
+  $("#mode").innerHTML=[["day","Day"],["week","Week"],...(months.length?[["month","Month"]]:[])].map(([k,l])=>`<button data-mode="${k}" aria-pressed="${UI.mode===k}">${l}</button>`).join("");
   $("#pick").innerHTML=UI.mode==="day"
     ?days.slice().reverse().map(d=>`<button data-day="${d}" aria-pressed="${UI.day===d}">${E(dlabel(d))}${d===CH.partial?" · so far":""}</button>`).join("")
-    :weeks.slice().reverse().map(w=>`<button data-week="${w}" aria-pressed="${UI.week===w}">Week of ${E(dlabel(w))}</button>`).join("");
-  const agents=Object.keys(CH.schedule);
-  const sel=UI.mode==="day"?[UI.day]:days.filter(d=>monday(d)===UI.week);
+    :UI.mode==="week"?weeks.slice().reverse().map(w=>`<button data-week="${w}" aria-pressed="${UI.week===w}">Week of ${E(dlabel(w))}</button>`).join("")
+    :months.slice().reverse().map(m=>`<button data-month="${m}" aria-pressed="${UI.month===m}">${E(mlabel(m))}</button>`).join("");
+  const sel=UI.mode==="day"?[UI.day]:UI.mode==="week"?days.filter(d=>monday(d)===UI.week):days.filter(d=>d.slice(0,7)===UI.month);
+  const agents=UI.mode==="month"?[...new Set([...Object.keys(CH.schedule),...sel.flatMap(d=>Object.keys(CH.days[d]||{}))])].filter(a=>sel.some(d=>(CH.days[d]||{})[a])):Object.keys(CH.schedule);
   const ix=k=>CH.keys.indexOf(k);
   const rows=agents.map(a=>{
     const tot=Object.fromEntries(ACTIONS.map(([k])=>[k,0]));let done=0,wait=false;
     sel.forEach(d=>{const x=(CH.days[d]||{})[a];if(!x)return;if(x.notYet){wait=true;return}done++;ACTIONS.forEach(([k])=>tot[k]+=+(x.case[ix(k)]||0))});
     const v=CH.keys.map(k=>tot[k]||0),s=score(v);
     return {a,hour:CH.schedule[a],s,done,wait:wait&&!done}});
-  rows.sort((x,y)=>(x.wait-y.wait)||(y.s.p-x.s.p)||x.hour-y.hour);
+  rows.sort((x,y)=>(x.wait-y.wait)||(y.s.p-x.s.p)||(x.hour??99)-(y.hour??99));
   const top=Math.max(1,...rows.map(r=>r.s.p));
   let rank=0,prev=null;const firsts=rows.filter(r=>!r.wait&&r.s.p>0&&r.s.p===Math.max(...rows.filter(x=>!x.wait).map(x=>x.s.p))).length;
   $("#board").innerHTML=rows.map((r,i)=>{
@@ -306,8 +311,8 @@ function render(){
     if(r.s.p!==prev){rank=i+1;prev=r.s.p}
     const place=r.s.p>0&&rank<=3?` p${rank}`:"";
     const chips=r.s.parts.map(p=>`<span class="chip">${p.n} ${CHIP[p.k][p.n===1?0:1]}${p.pts?`<em>${p.pts>0?"+":""}${fmt(p.pts)}</em>`:""}</span>`).join("")||`<span class="chip">No actions yet</span>`;
-    return `<li class="row${place}">${place===" p1"?`<span class="champ">${firsts>1?"CO-CHAMP":"CHAMP"} OF THE ${UI.mode==="day"?"DAY":"WEEK"}</span>`:""}<div class="rank">${rank}</div>
-      <div class="who"><div class="nm"><b>${E(r.a)}</b><span>${hr(r.hour)}${UI.mode==="week"?` · ${r.done} hour${r.done===1?"":"s"}`:""}</span></div>
+    return `<li class="row${place}">${place===" p1"?`<span class="champ">${firsts>1?"CO-CHAMP":"CHAMP"} OF THE ${UI.mode.toUpperCase()}</span>`:""}<div class="rank">${rank}</div>
+      <div class="who"><div class="nm"><b>${E(r.a)}</b><span>${hr(r.hour)}${UI.mode!=="day"?`${r.hour==null?"":" · "}${r.done} hour${r.done===1?"":"s"}`:""}</span></div>
       <div class="bar"><i style="width:${Math.max(0,r.s.p)/top*100}%"></i></div><div class="chips">${chips}</div></div>
       <div class="pts"><b>${fmt(r.s.p)}</b><small>points</small></div></li>`}).join("");
   const live=rows.filter(r=>!r.wait),tp=r1(live.reduce((s,r)=>s+r.s.p,0)),tb=r1(sel.reduce((s,d)=>s+(+(CH.teamBase||{})[d]||0),0)),td=r1(tp-tb);
@@ -318,6 +323,7 @@ document.addEventListener("click",e=>{
   const m=e.target.closest("[data-mode]");if(m){UI.mode=m.dataset.mode;save();render();return}
   const d=e.target.closest("[data-day]");if(d){UI.day=d.dataset.day;render();return}
   const w=e.target.closest("[data-week]");if(w){UI.week=w.dataset.week;render();return}
+  const mo=e.target.closest("[data-month]");if(mo){UI.month=mo.dataset.month;render();return}
 });
 render();
 const load=()=>fetch("data.json?t="+Date.now(),{cache:"no-store"}).then(r=>r.json()).then(d=>{CH=d;Object.assign(W,d.weights||{});render()}).catch(()=>{if(!CH)$("#asof").textContent="The board did not load. Refresh the page."});
